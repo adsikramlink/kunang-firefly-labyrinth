@@ -15,11 +15,15 @@
 <p id="status" role="status" aria-live="polite"></p>
 <script>
 'use strict';
-// KUNANG — The Firefly Labyrinth
+// KUNANG — The Firefly Labyrinth (v2: Second Night)
 // A lantern keeper lost in a living bamboo forest. Your lantern is the only light:
 // the maze is swallowed by night beyond its glow, fireflies you rescue widen the
 // light and sketch the map, moon shards unlock the Moon Gate, and shadow spirits
 // hunt the glow. Reach the gate before dawn.
+// v2 adds: a firefly-dash with combo scoring, lantern-oil flasks that push back
+// dawn, dew-fruit that mends a flame, horned Mist Wraiths that burst-dash through
+// the dark, rain-slick ponds with moonlit ripples on deeper nights, swaying
+// bamboo with glowing mushrooms, and an objective compass in the HUD.
 const cv=document.getElementById('game'),ctx=cv.getContext('2d');
 const statusEl=document.getElementById('status');
 let W=1280,H=720,DPR=1;
@@ -44,6 +48,10 @@ const sfx={
   shard(){[0,2,4,7].forEach((n,i)=>setTimeout(()=>tone(PENTA[n]*2,0.5,'sine',0.07),i*90));},
   hurt(){tone(220,0.35,'sawtooth',0.06,90);},
   thorn(){tone(500,0.12,'square',0.03,240);},
+  dash(){tone(880,0.22,'sine',0.05,1760);tone(1320,0.16,'triangle',0.03,2200);},
+  oil(){[2,4,5].forEach((n,i)=>setTimeout(()=>tone(PENTA[n]*2,0.45,'triangle',0.06),i*80));},
+  dew(){tone(PENTA[5]*2,0.4,'sine',0.06,PENTA[7]*2);},
+  wraith(){tone(1180,0.3,'sawtooth',0.025,420);},
   gate(){[4,5,7,4,2,4].forEach((n,i)=>setTimeout(()=>tone(PENTA[n],0.7,'triangle',0.07),i*140));},
   win(){[0,2,4,5,7,7].forEach((n,i)=>setTimeout(()=>tone(PENTA[n]*2,0.6,'sine',0.07),i*120));},
   lose(){[4,3,2,0].forEach((n,i)=>setTimeout(()=>tone(PENTA[n]/2,0.7,'triangle',0.07),i*200));}
@@ -75,7 +83,9 @@ function bfs(cells,sx,sy){const rows=cells.length,cols=cells[0].length;
 const TILE=54;
 let state='title',level=1,score=0,totalFireflies=0,best=+(localStorage.getItem('kunang-best')||0);
 let maze,cols,rows,player,spirits,fireflies,shards,thorns,gate,explored,timeLeft,timeTotal,shake=0,flash=0,msg='',msgT=0,particles=[],ambient=[];
+let oils=[],dews=[],combo=0,comboT=0,dashCd=0,dashT=0,oilT=0,dashQueued=false,animT=0;
 let camX=0,camY=0,keys={},joy=null,lastStep=0,runTime=0,levelStartScore=0;
+const NIGHT_NAMES=['','First Night','Mist Hollow','Raindeep','Thornwake','The Long Dark','Moonfall'];
 function say(t){msg=t;msgT=3.2;statusEl.textContent=t;}
 function buildLevel(lv){
   const rand=rng(seedBase+lv*7919);
@@ -96,11 +106,18 @@ function buildLevel(lv){
   for(let i=0;i<nf;i++){const p=place(2);fireflies.push({x:p.x,y:p.y,got:false,ph:rand()*TAU});}
   thorns=[];const nt=3+lv*2;
   for(let i=0;i<nt;i++){const p=place(4);thorns.push({x:p.x,y:p.y});}
+  // v2 items: lantern oil pushes dawn back + flares the light; dew-fruit mends a flame
+  oils=[];for(let i=0;i<2;i++){const p=place(5);oils.push({x:p.x,y:p.y,got:false,ph:rand()*TAU});}
+  dews=[];for(let i=0;i<1+(lv>2?1:0);i++){const p=place(6);dews.push({x:p.x,y:p.y,got:false,ph:rand()*TAU});}
   spirits=[];const ns=Math.min(2+lv,7);
-  for(let i=0;i<ns;i++){const p=place(8);spirits.push({x:(p.x+0.5)*TILE,y:(p.y+0.5)*TILE,tx:p.x,ty:p.y,path:[],repath:rand()*0.5,ph:rand()*TAU,speed:52+lv*7+rand()*14});}
+  for(let i=0;i<ns;i++){const p=place(8);
+    // v2 enemy: from Night 2 the lead hunter is a horned Mist Wraith that burst-dashes
+    const wraith=lv>=2&&i<Math.min(1+((lv/2)|0),3);
+    spirits.push({x:(p.x+0.5)*TILE,y:(p.y+0.5)*TILE,tx:p.x,ty:p.y,path:[],repath:rand()*0.5,ph:rand()*TAU,
+      speed:(wraith?64:52)+lv*7+rand()*14,wraith,burst:2+rand()*2});}
   timeTotal=timeLeft=75+lv*25;
-  particles=[];levelStartScore=score;
-  say('Night '+lv+' — gather 3 moon shards, then reach the Moon Gate.');
+  particles=[];levelStartScore=score;combo=0;comboT=0;dashCd=0;dashT=0;oilT=0;
+  say('Night '+lv+' · '+(NIGHT_NAMES[Math.min(lv,6)])+' — 3 moon shards, then the Moon Gate.');
 }
 function startRun(){level=1;score=0;totalFireflies=0;runTime=0;buildLevel(1);state='play';}
 function nextLevel(){level++;buildLevel(level);state='play';}
@@ -144,6 +161,8 @@ function update(dt){
   particles=particles.filter(p=>{p.life-=dt;p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy-=26*dt;return p.life>0;});
   if(state!=='play')return;
   runTime+=dt;timeLeft-=dt;
+  if(comboT>0){comboT-=dt;if(comboT<=0)combo=0;}
+  if(dashCd>0)dashCd-=dt;if(dashT>0)dashT-=dt;if(oilT>0)oilT-=dt;
   if(timeLeft<=0){timeLeft=0;gameOver('Dawn broke over the bamboo. The forest keeps you.');return;}
   let ax=0,ay=0;
   if(keys.ArrowLeft||keys.KeyA)ax-=1;if(keys.ArrowRight||keys.KeyD)ax+=1;
@@ -151,7 +170,12 @@ function update(dt){
   if(joy){ax+=joy.dx;ay+=joy.dy;}
   const mag=Math.hypot(ax,ay);
   const onThorn=thorns.some(t=>Math.floor(player.x/TILE)===t.x&&Math.floor(player.y/TILE)===t.y);
-  const spd=(onThorn?88:196);
+  // v2: firefly dash (Shift / Space) — a burst of light that slips past spirits
+  if(dashQueued){dashQueued=false;
+    if(dashCd<=0&&mag>0.01){dashT=0.22;dashCd=1.6;player.inv=Math.max(player.inv,0.3);sfx.dash();
+      const dm=Math.max(1,mag);player.vx=ax/dm*460;player.vy=ay/dm*460;
+      burst(player.x,player.y,'#ffe98a',16);}}
+  const spd=(onThorn?88:196)*(dashT>0?2.35:1);
   if(mag>0.01){ax/=Math.max(1,mag);ay/=Math.max(1,mag);
     player.vx=lerp(player.vx,ax*spd,1-Math.pow(0.0001,dt));
     player.vy=lerp(player.vy,ay*spd,1-Math.pow(0.0001,dt));
@@ -159,6 +183,7 @@ function update(dt){
     if(performance.now()-lastStep>260){lastStep=performance.now();sfx.step();}
   }else{player.vx*=Math.pow(0.0001,dt);player.vy*=Math.pow(0.0001,dt);}
   player.x+=player.vx*dt;player.y+=player.vy*dt;collide(player);
+  if(dashT>0)particles.push({x:player.x,y:player.y+8,vx:-player.vx*0.12,vy:14,life:0.45,color:'#ffe98a',r:3});
   if(player.inv>0)player.inv-=dt;
   if(onThorn&&player.inv<=0){hurt('Thorns bite through the dark.');sfx.thorn();}
   const pcx=clamp(Math.floor(player.x/TILE),0,cols-1),pcy=clamp(Math.floor(player.y/TILE),0,rows-1);
@@ -166,8 +191,17 @@ function update(dt){
     if(x>=0&&y>=0&&x<cols&&y<rows&&Math.hypot(x-pcx,y-pcy)<=2.2)explored[y][x]=true;
   // pickups
   for(const f of fireflies){if(f.got)continue;
-    if(Math.hypot(player.x-(f.x+0.5)*TILE,player.y-(f.y+0.5)*TILE)<30){f.got=true;player.flies++;totalFireflies++;score+=25;sfx.firefly();
-      burst((f.x+0.5)*TILE,(f.y+0.5)*TILE,'#ffe98a',10);say('Firefly rescued — your lantern burns brighter.');}}
+    if(Math.hypot(player.x-(f.x+0.5)*TILE,player.y-(f.y+0.5)*TILE)<30){f.got=true;player.flies++;totalFireflies++;
+      combo++;comboT=4;const gain=25*Math.min(combo,5);score+=gain;sfx.firefly();
+      burst((f.x+0.5)*TILE,(f.y+0.5)*TILE,'#ffe98a',10);
+      say(combo>1?'Firefly chain ×'+Math.min(combo,5)+'  +'+gain:'Firefly rescued — your lantern burns brighter.');}}
+  for(const o of oils){if(o.got)continue;
+    if(Math.hypot(player.x-(o.x+0.5)*TILE,player.y-(o.y+0.5)*TILE)<32){o.got=true;oilT=12;timeLeft+=15;timeTotal+=15;score+=100;sfx.oil();
+      burst((o.x+0.5)*TILE,(o.y+0.5)*TILE,'#ffb84d',20);say('Lantern oil! Dawn pushed back +15s, light flares.');}}
+  for(const d of dews){if(d.got)continue;
+    if(Math.hypot(player.x-(d.x+0.5)*TILE,player.y-(d.y+0.5)*TILE)<32){d.got=true;sfx.dew();
+      if(player.hearts<3){player.hearts++;say('Dew-fruit mends a flame.');}else{score+=150;say('Dew-fruit sparkles — +150.');}
+      burst((d.x+0.5)*TILE,(d.y+0.5)*TILE,'#a8ffd8',18);}}
   for(const s of shards){if(s.got)continue;
     if(Math.hypot(player.x-(s.x+0.5)*TILE,player.y-(s.y+0.5)*TILE)<34){s.got=true;player.shards++;score+=150;sfx.shard();
       burst((s.x+0.5)*TILE,(s.y+0.5)*TILE,'#cfe8ff',22);
@@ -187,7 +221,14 @@ function update(dt){
       if(Math.hypot(sp.x-tx,sp.y-ty)<8)sp.path.shift();}
     else{tx=sp.x;ty=sp.y;}
     const dx=tx-sp.x,dy=ty-sp.y,d=Math.hypot(dx,dy);
-    if(d>2){const v=sp.speed*(near?1.25:0.62);sp.x+=dx/d*v*dt;sp.y+=dy/d*v*dt;}
+    // Mist Wraith: telegraphed burst-dash when it can smell the lantern
+    let burstMul=1;
+    if(sp.wraith){sp.burst-=dt;
+      if(near&&sp.burst<=0){sp.burst=2.6+Math.random()*1.4;sp.burstT=0.55;sfx.wraith();
+        burst(sp.x,sp.y,'#7ae0ff',12);}
+      if(sp.burstT>0){sp.burstT-=dt;burstMul=2.5;}}
+    if(d>2){const v=sp.speed*(near?1.25:0.62)*burstMul;sp.x+=dx/d*v*dt;sp.y+=dy/d*v*dt;
+      if(burstMul>1)particles.push({x:sp.x,y:sp.y+10,vx:0,vy:8,life:0.4,color:'#7ae0ff',r:3.4});}
     sp.r=14;collide(sp);
     if(Math.hypot(sp.x-player.x,sp.y-player.y)<30&&player.inv<=0){
       hurt('A shadow spirit snuffs at your flame!');sfx.hurt();
@@ -218,18 +259,30 @@ for(let i=0;i<46;i++)ambient.push({x:Math.random()*1600,y:Math.random()*900,ph:M
 function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
 function text(t,x,y,size,color,align,weight){ctx.fillStyle=color;ctx.font=(weight||'600')+' '+size+'px Georgia,"Times New Roman",serif';ctx.textAlign=align||'center';ctx.textBaseline='middle';ctx.fillText(t,x,y);}
 function drawBamboo(x,y,len,lean,hue){
-  ctx.save();ctx.translate(x,y);ctx.rotate(lean);
-  const g=ctx.createLinearGradient(0,0,9,0);
-  g.addColorStop(0,'hsl('+hue+',42%,16%)');g.addColorStop(0.45,'hsl('+hue+',48%,30%)');g.addColorStop(1,'hsl('+hue+',42%,13%)');
+  ctx.save();ctx.translate(x,y);
+  ctx.rotate(lean+Math.sin(animT*1.1+x*0.045+y*0.03)*0.018); // living sway
+  const g=ctx.createLinearGradient(-4.5,0,4.5,0);
+  g.addColorStop(0,'hsl('+hue+',42%,13%)');g.addColorStop(0.38,'hsl('+hue+',52%,33%)');
+  g.addColorStop(0.55,'hsl('+hue+',58%,42%)');g.addColorStop(1,'hsl('+hue+',42%,11%)');
   ctx.fillStyle=g;rr(-4.5,-len,9,len,4);ctx.fill();
-  ctx.fillStyle='hsla('+hue+',40%,8%,0.55)';
-  for(let s=len/4;s<len;s+=len/4)ctx.fillRect(-4.5,-s,9,2.4);
-  ctx.fillStyle='hsla('+hue+',52%,32%,0.55)';
-  for(let i=0;i<2;i++){const ly=-len+6+i*(len/2.2),dir=i%2?1:-1;
-    ctx.save();ctx.translate(0,ly);ctx.rotate(dir*0.85);ctx.beginPath();ctx.ellipse(dir*9,0,10,2.6,0,0,TAU);ctx.fill();ctx.restore();}
+  // node rings with a lit upper lip
+  for(let s=len/4;s<len;s+=len/4){
+    ctx.fillStyle='hsla('+hue+',40%,7%,0.65)';ctx.fillRect(-4.5,-s,9,2.6);
+    ctx.fillStyle='hsla('+hue+',65%,55%,0.5)';ctx.fillRect(-4.5,-s-1.6,9,1.4);}
+  // leaf clusters that flutter
+  for(let i=0;i<2;i++){const ly=-len+5+i*(len/2.2),dir=i%2?1:-1;
+    const fl=Math.sin(animT*2.6+x*0.1+i*1.7)*0.14;
+    ctx.fillStyle='hsla('+hue+',55%,'+(30+i*4)+'%,0.42)';
+    for(let j=0;j<2;j++){ctx.save();ctx.translate(0,ly+j*3);
+      ctx.rotate(dir*(0.75+j*0.3)+fl);ctx.beginPath();
+      ctx.ellipse(dir*(8+j*2),0,9-j*1.6,2.2,0,0,TAU);ctx.fill();ctx.restore();}}
+  // young shoot at the base
+  ctx.fillStyle='hsla('+(hue+18)+',60%,38%,0.8)';
+  ctx.beginPath();ctx.moveTo(3,0);ctx.quadraticCurveTo(8,-7,6,-13);ctx.quadraticCurveTo(3,-7,1.5,0);ctx.fill();
   ctx.restore();
 }
 function drawWorld(t){
+  animT=t;
   // night gradient + moon + stars (screen space backdrop)
   const sky=ctx.createLinearGradient(0,0,0,H);
   sky.addColorStop(0,'#03141d');sky.addColorStop(0.55,'#06222b');sky.addColorStop(1,'#0a2e2a');
@@ -258,6 +311,33 @@ function drawWorld(t){
     ctx.fillStyle='hsla(150,45%,26%,0.5)';
     for(let i=0;i<3;i++){const gx=x*TILE+((hsh>>(i*5))%44)+5,gy=y*TILE+((hsh>>(i*7+3))%44)+5;
       ctx.fillRect(gx,gy,2,5);}
+    const ccx=(x+0.5)*TILE,ccy=(y+0.5)*TILE;
+    if(hsh%13===0){ // rain pond: moonlit water with expanding ripples
+      const wg=ctx.createRadialGradient(ccx-6,ccy-4,2,ccx,ccy,26);
+      wg.addColorStop(0,'rgba(140,200,235,0.55)');wg.addColorStop(0.7,'rgba(40,110,150,0.5)');
+      wg.addColorStop(1,'rgba(20,70,105,0.15)');
+      ctx.fillStyle=wg;ctx.beginPath();ctx.ellipse(ccx,ccy,25,16,0.3,0,TAU);ctx.fill();
+      ctx.strokeStyle='rgba(210,240,255,0.5)';ctx.lineWidth=1.3;
+      for(let i=0;i<2;i++){const rp=((animT*0.55+i*0.5+(hsh%10)/10)%1);
+        ctx.globalAlpha=0.55*(1-rp);ctx.beginPath();
+        ctx.ellipse(ccx-5+i*11,ccy-2+i*5,3+rp*13,(3+rp*13)*0.55,0,0,TAU);ctx.stroke();}
+      ctx.globalAlpha=1;
+      ctx.fillStyle='rgba(240,250,255,0.75)';
+      ctx.beginPath();ctx.ellipse(ccx-8,ccy-6,6,2.2,-0.4,0,TAU);ctx.fill();
+    }else if(hsh%19===0){ // glowing mushrooms
+      for(let i=0;i<3;i++){const mx2=ccx-10+i*10,my2=ccy+8-(i%2)*5,pu=0.6+0.4*Math.sin(animT*2.2+i*2+hsh);
+        ctx.fillStyle='rgba(190,240,220,0.9)';ctx.fillRect(mx2-1.4,my2-5,2.8,6);
+        ctx.fillStyle='hsla(168,80%,'+(55+pu*18)+'%,0.95)';
+        ctx.beginPath();ctx.ellipse(mx2,my2-6,6-i,3.6,0,Math.PI,TAU);ctx.fill();
+        ctx.fillStyle='rgba(255,255,255,0.8)';
+        ctx.beginPath();ctx.arc(mx2-2,my2-8,1.1,0,TAU);ctx.fill();}
+    }else if(hsh%7===0){ // mossy stepping stones
+      ctx.fillStyle='hsla(160,18%,32%,0.8)';
+      ctx.beginPath();ctx.ellipse(ccx-7,ccy+6,10,5.5,0.4,0,TAU);
+      ctx.ellipse(ccx+9,ccy-5,8,4.6,-0.3,0,TAU);ctx.fill();
+      ctx.fillStyle='hsla(140,45%,38%,0.55)';
+      ctx.beginPath();ctx.ellipse(ccx-9,ccy+4,5,2.6,0.4,0,TAU);ctx.fill();
+    }
   }
   // thorn patches
   for(const th of thorns){const cx=(th.x+0.5)*TILE,cy=(th.y+0.5)*TILE;
@@ -280,15 +360,50 @@ function drawWorld(t){
   ctx.beginPath();ctx.arc(gx,gy,17*pulse+3,t*0.9,t*0.9+4.4);ctx.stroke();
   ctx.fillStyle='#f4faff';ctx.beginPath();ctx.arc(gx,gy-2,8,0,TAU);ctx.fill();
   ctx.fillStyle='rgba(10,40,55,0.9)';ctx.beginPath();ctx.arc(gx+4,gy-5,7,0,TAU);ctx.fill();
+  // orbiting gate runes
+  for(let i=0;i<8;i++){const a=t*(gate.open?1.5:0.5)+i*TAU/8,rx=gx+Math.cos(a)*36,ry=gy+Math.sin(a)*36;
+    ctx.save();ctx.translate(rx,ry);ctx.rotate(a+Math.PI/2);
+    ctx.fillStyle=gate.open?'#ffe9a8':'rgba(160,190,225,0.75)';
+    ctx.beginPath();ctx.moveTo(0,-4.6);ctx.lineTo(3.4,3.6);ctx.lineTo(-3.4,3.6);ctx.closePath();ctx.fill();
+    ctx.restore();}
   text(gate.open?'MOON GATE':'SEALED',gx,gy+42,11,gate.open?'#eaf6ff':'#93a9c4','center','700');
-  // fireflies & shards
-  for(const f of fireflies){if(f.got)continue;const cx=(f.x+0.5)*TILE+Math.sin(t*2+f.ph)*7,cy=(f.y+0.5)*TILE+Math.cos(t*2.6+f.ph)*6;
-    const gl=ctx.createRadialGradient(cx,cy,1,cx,cy,26);
+  // lantern-oil flasks & dew-fruit (v2 items)
+  for(const o of oils){if(o.got)continue;const cx=(o.x+0.5)*TILE,cy=(o.y+0.5)*TILE+Math.sin(t*2.2+o.ph)*3;
+    const gl=ctx.createRadialGradient(cx,cy,2,cx,cy,40);
+    gl.addColorStop(0,'rgba(255,190,90,0.85)');gl.addColorStop(1,'rgba(255,160,60,0)');
+    ctx.fillStyle=gl;ctx.fillRect(cx-41,cy-41,82,82);
+    ctx.fillStyle='#7a4a1c';rr(cx-4,cy-16,8,6,2);ctx.fill();
+    ctx.fillStyle='#c97b2d';ctx.beginPath();ctx.ellipse(cx,cy+2,10,13,0,0,TAU);ctx.fill();
+    ctx.fillStyle='#ffb84d';ctx.beginPath();ctx.ellipse(cx,cy+5,7,9,0,0,TAU);ctx.fill();
+    ctx.fillStyle='#fff3c4';ctx.beginPath();ctx.ellipse(cx,cy+1,3,5+Math.sin(t*9+o.ph)*1.2,0,0,TAU);ctx.fill();
+    text('LANTERN OIL +15s',cx,cy+30,10,'#ffd9a0','center','700');}
+  for(const d of dews){if(d.got)continue;const cx=(d.x+0.5)*TILE,cy=(d.y+0.5)*TILE+Math.sin(t*2.6+d.ph)*3;
+    const gl=ctx.createRadialGradient(cx,cy,2,cx,cy,36);
+    gl.addColorStop(0,'rgba(140,255,205,0.8)');gl.addColorStop(1,'rgba(90,230,180,0)');
+    ctx.fillStyle=gl;ctx.fillRect(cx-37,cy-37,74,74);
+    ctx.fillStyle='#2fae7d';ctx.beginPath();ctx.arc(cx,cy+3,10,0,TAU);ctx.fill();
+    ctx.fillStyle='#7fe8bb';ctx.beginPath();ctx.arc(cx-3,cy,4.4,0,TAU);ctx.fill();
+    ctx.strokeStyle='#1d6f4a';ctx.lineWidth=2.4;
+    ctx.beginPath();ctx.moveTo(cx,cy-6);ctx.quadraticCurveTo(cx+3,cy-13,cx+9,cy-14);ctx.stroke();
+    ctx.fillStyle='#4ecf8f';ctx.beginPath();ctx.ellipse(cx+8,cy-12,6,2.8,-0.5,0,TAU);ctx.fill();
+    text('DEW-FRUIT',cx,cy+28,10,'#a8ffd8','center','700');}
+  // fireflies & shards — fluttering wings, bobbing flight, fading light trail
+  for(const f of fireflies){if(f.got)continue;const cx=(f.x+0.5)*TILE+Math.sin(t*2+f.ph)*8,cy=(f.y+0.5)*TILE+Math.cos(t*2.6+f.ph)*7;
+    for(let i=1;i<=4;i++){const tx=(f.x+0.5)*TILE+Math.sin((t-i*0.09)*2+f.ph)*8,
+      ty=(f.y+0.5)*TILE+Math.cos((t-i*0.09)*2.6+f.ph)*7;
+      ctx.fillStyle='rgba(255,238,150,'+(0.34-i*0.07)+')';
+      ctx.beginPath();ctx.arc(tx,ty,3.4-i*0.6,0,TAU);ctx.fill();}
+    const gl=ctx.createRadialGradient(cx,cy,1,cx,cy,28);
     gl.addColorStop(0,'rgba(255,238,150,0.95)');gl.addColorStop(1,'rgba(255,220,90,0)');
-    ctx.fillStyle=gl;ctx.fillRect(cx-27,cy-27,54,54);
-    ctx.fillStyle='#fff3b0';ctx.beginPath();ctx.arc(cx,cy,3.2,0,TAU);ctx.fill();
-    ctx.fillStyle='rgba(255,255,255,0.75)';
-    ctx.beginPath();ctx.ellipse(cx-5,cy-4,5,2.2,-0.6,0,TAU);ctx.ellipse(cx+5,cy-4,5,2.2,0.6,0,TAU);ctx.fill();}
+    ctx.fillStyle=gl;ctx.fillRect(cx-29,cy-29,58,58);
+    const flap=Math.sin(t*34+f.ph*7)*0.75;
+    ctx.fillStyle='rgba(255,255,255,0.8)';
+    ctx.save();ctx.translate(cx,cy-2);ctx.rotate(-0.6-flap*0.5);
+    ctx.beginPath();ctx.ellipse(-5.5,0,5.5,2.2,0,0,TAU);ctx.fill();ctx.restore();
+    ctx.save();ctx.translate(cx,cy-2);ctx.rotate(0.6+flap*0.5);
+    ctx.beginPath();ctx.ellipse(5.5,0,5.5,2.2,0,0,TAU);ctx.fill();ctx.restore();
+    ctx.fillStyle='#5a4a1c';ctx.beginPath();ctx.ellipse(cx,cy,2.6,3.6,0,0,TAU);ctx.fill();
+    ctx.fillStyle='#fff3b0';ctx.beginPath();ctx.arc(cx,cy+2.6,2.7,0,TAU);ctx.fill();}
   for(const s of shards){if(s.got)continue;const cx=(s.x+0.5)*TILE,cy=(s.y+0.5)*TILE+Math.sin(t*1.8+s.ph)*4;
     const gl=ctx.createRadialGradient(cx,cy,2,cx,cy,44);
     gl.addColorStop(0,'rgba(190,225,255,0.8)');gl.addColorStop(1,'rgba(160,205,255,0)');
@@ -307,17 +422,26 @@ function drawWorld(t){
   }
   // spirits
   for(const sp of spirits){const bob=Math.sin(t*3+sp.ph)*4;
-    const gl=ctx.createRadialGradient(sp.x,sp.y+bob,2,sp.x,sp.y+bob,44);
-    gl.addColorStop(0,'rgba(90,40,140,0.55)');gl.addColorStop(1,'rgba(60,20,110,0)');
-    ctx.fillStyle=gl;ctx.fillRect(sp.x-45,sp.y+bob-45,90,90);
-    ctx.fillStyle='rgba(24,10,44,0.94)';
+    const gl=ctx.createRadialGradient(sp.x,sp.y+bob,2,sp.x,sp.y+bob,sp.wraith?56:44);
+    gl.addColorStop(0,sp.wraith?'rgba(50,170,210,0.55)':'rgba(90,40,140,0.55)');
+    gl.addColorStop(1,sp.wraith?'rgba(30,110,170,0)':'rgba(60,20,110,0)');
+    ctx.fillStyle=gl;ctx.fillRect(sp.x-57,sp.y+bob-57,114,114);
+    if(sp.wraith){ // horned Mist Wraith: cyan crown, telegraph ring before burst
+      if(sp.burstT>0||sp.burst<0.45){ctx.strokeStyle='rgba(122,224,255,'+(0.5+0.4*Math.sin(t*16))+')';
+        ctx.lineWidth=2.4;ctx.beginPath();ctx.arc(sp.x,sp.y+bob,26+Math.sin(t*10)*3,0,TAU);ctx.stroke();}
+      ctx.fillStyle='#bfefff';
+      for(const sgn of[-1,1]){ctx.beginPath();
+        ctx.moveTo(sp.x+sgn*9,sp.y-16+bob);ctx.quadraticCurveTo(sp.x+sgn*20,sp.y-30+bob,sp.x+sgn*13,sp.y-36+bob);
+        ctx.quadraticCurveTo(sp.x+sgn*12,sp.y-25+bob,sp.x+sgn*4,sp.y-19+bob);ctx.closePath();ctx.fill();}
+      text('MIST WRAITH',sp.x,sp.y-46+bob,10,'#aee9ff','center','700');}
+    ctx.fillStyle=sp.wraith?'rgba(8,34,52,0.96)':'rgba(24,10,44,0.94)';
     ctx.beginPath();ctx.moveTo(sp.x-15,sp.y+16+bob);
     ctx.quadraticCurveTo(sp.x-17,sp.y-18+bob,sp.x,sp.y-21+bob);
     ctx.quadraticCurveTo(sp.x+17,sp.y-18+bob,sp.x+15,sp.y+16+bob);
     for(let i=0;i<4;i++)ctx.lineTo(sp.x+11-i*7.4,sp.y+10+((i%2)?7:0)+bob+Math.sin(t*6+sp.ph+i)*2);
     ctx.closePath();ctx.fill();
     const eg=0.6+0.4*Math.sin(t*5+sp.ph);
-    ctx.fillStyle='rgba(255,90,120,'+eg+')';
+    ctx.fillStyle=sp.wraith?'rgba(122,224,255,'+eg+')':'rgba(255,90,120,'+eg+')';
     ctx.beginPath();ctx.arc(sp.x-6,sp.y-6+bob,2.8,0,TAU);ctx.arc(sp.x+6,sp.y-6+bob,2.8,0,TAU);ctx.fill();
     ctx.strokeStyle='rgba(255,90,120,0.8)';ctx.lineWidth=1.6;
     ctx.beginPath();ctx.arc(sp.x,sp.y+3+bob,4.4,0.15*Math.PI,0.85*Math.PI);ctx.stroke();}
@@ -330,7 +454,7 @@ function drawWorld(t){
   // darkness: lantern light cuts the night
   if(state==='play'||state==='clear'||state==='over'){
     const px=player.x-camX,py=player.y-camY;
-    const R=215+player.flies*9+Math.sin(t*7)*7;
+    const R=215+player.flies*9+Math.sin(t*7)*7+(oilT>0?70:0)+(dashT>0?34:0);
     const dark=document.createElement('canvas');dark.width=Math.max(2,W>>1);dark.height=Math.max(2,H>>1);
     const d=dark.getContext('2d');d.fillStyle='rgba(2,10,18,0.88)';d.fillRect(0,0,dark.width,dark.height);
     d.globalCompositeOperation='destination-out';
@@ -356,6 +480,18 @@ function drawWorld(t){
     warm.addColorStop(0,'rgba(255,196,92,0.20)');warm.addColorStop(1,'rgba(255,170,60,0)');
     ctx.fillStyle=warm;ctx.fillRect(px-R,py-R,R*2,R*2);
   }
+  // drifting mist banks + rain on deeper nights (screen space weather)
+  for(let i=0;i<5;i++){const mx2=((t*(14+i*5)+i*340)%(W+420))-210,my2=H*(0.18+i*0.17)+Math.sin(t*0.5+i*2)*16;
+    const mg2=ctx.createRadialGradient(mx2,my2,8,mx2,my2,230);
+    mg2.addColorStop(0,'rgba(190,225,235,0.10)');mg2.addColorStop(1,'rgba(190,225,235,0)');
+    ctx.fillStyle=mg2;ctx.save();ctx.translate(mx2,my2);ctx.scale(1,0.32);
+    ctx.beginPath();ctx.arc(0,0,230,0,TAU);ctx.fill();ctx.restore();}
+  if(level>=3&&(state==='play'||state==='clear')){
+    ctx.strokeStyle='rgba(180,220,245,0.4)';ctx.lineWidth=1.3;ctx.beginPath();
+    const rr2=rng(99);
+    for(let i=0;i<110;i++){const rx=(rr2()*W+t*260)%W,ry=(rr2()*H+t*620)%H;
+      ctx.moveTo(rx,ry);ctx.lineTo(rx-4,ry+13);}
+    ctx.stroke();}
   // ambient drifting fireflies (screen space)
   for(const a of ambient){const x=((a.x%W)+W)%W,y=((a.y%H)+H)%H;
     const tw=0.25+0.75*Math.abs(Math.sin(t*1.6+a.ph));
@@ -398,8 +534,8 @@ function drawKeeper(t){
 }
 function drawMinimap(){
   const mw=176,mh=Math.round(mw*rows/cols),x=W-mw-18,y=64;
-  ctx.fillStyle='rgba(3,18,26,0.82)';rr(x-8,y-26,mw+16,mh+36,12);ctx.fill();
-  ctx.strokeStyle='rgba(232,196,118,0.55)';ctx.lineWidth=1.4;rr(x-8,y-26,mw+16,mh+36,12);ctx.stroke();
+  ctx.fillStyle='rgba(3,18,26,0.82)';rr(x-8,y-26,mw+16,mh+50,12);ctx.fill();
+  ctx.strokeStyle='rgba(232,196,118,0.55)';ctx.lineWidth=1.4;rr(x-8,y-26,mw+16,mh+50,12);ctx.stroke();
   text('FOREST MAP',x+mw/2,y-13,11,'#e8c476','center','700');
   const cw=mw/cols,ch=mh/rows;
   for(let j=0;j<rows;j++)for(let i=0;i<cols;i++){if(!explored[j][i])continue;
@@ -411,6 +547,11 @@ function drawMinimap(){
     ctx.stroke();}
   for(const s of shards)if(!s.got&&explored[s.y][s.x]){ctx.fillStyle='#cfe8ff';
     ctx.beginPath();ctx.arc(x+(s.x+0.5)*cw,y+(s.y+0.5)*ch,3.4,0,TAU);ctx.fill();}
+  for(const o of oils)if(!o.got&&explored[o.y][o.x]){ctx.fillStyle='#ffb84d';
+    ctx.beginPath();ctx.arc(x+(o.x+0.5)*cw,y+(o.y+0.5)*ch,3,0,TAU);ctx.fill();}
+  for(const d of dews)if(!d.got&&explored[d.y][d.x]){ctx.fillStyle='#7fe8bb';
+    ctx.beginPath();ctx.arc(x+(d.x+0.5)*cw,y+(d.y+0.5)*ch,3,0,TAU);ctx.fill();}
+  text('● shard  ● oil  ● dew  ◎ gate',x+mw/2,y+mh+14,9.5,'rgba(207,232,221,0.85)','center','600');
   ctx.fillStyle=gate.open?'#ffffff':'#8fb4d8';
   ctx.beginPath();ctx.arc(x+(gate.x+0.5)*cw,y+(gate.y+0.5)*ch,4.4,0,TAU);ctx.fill();
   ctx.strokeStyle='#ffe98a';ctx.lineWidth=1.6;
@@ -444,13 +585,36 @@ function drawHUD(t){
   tg.addColorStop(0,'#2b6cb0');tg.addColorStop(0.6,'#e8c476');tg.addColorStop(1,'#ff9a5c');
   ctx.fillStyle=tg;if(frac>0.01){rr(18,76,(tw-4)*frac,12,6);ctx.fill();}
   text('☾ '+Math.ceil(timeLeft)+'s to dawn',16+tw/2,82,12,'#ffffff','center','700');
+  // v2 HUD row: dash cooldown, firefly combo, oil flare
+  ctx.fillStyle='rgba(3,18,26,0.72)';rr(16,96,300,30,15);ctx.fill();
+  ctx.strokeStyle='rgba(232,196,118,0.45)';rr(16,96,300,30,15);ctx.stroke();
+  const dashFrac=dashCd<=0?1:clamp(1-dashCd/1.6,0,1);
+  ctx.fillStyle=dashCd<=0?'#ffe98a':'rgba(255,233,138,0.35)';
+  if(dashFrac>0.02){rr(24,106,86*dashFrac,10,5);ctx.fill();}
+  text(dashCd<=0?'DASH READY':'dash…',67,111,10,'#2a2008','center','700');
+  text(combo>1?'CHAIN ×'+Math.min(combo,5):'chain —',150,111,13,combo>1?'#ffe98a':'rgba(207,232,221,0.6)','center','700');
+  if(comboT>0){ctx.fillStyle='#ffe98a';rr(118,121,64*clamp(comboT/4,0,1),3,2);ctx.fill();}
+  text(oilT>0?'OIL FLARE '+Math.ceil(oilT)+'s':'oil —',252,111,12,oilT>0?'#ffb84d':'rgba(207,232,221,0.6)','center','700');
+  // objective compass: arrow orbiting the keeper toward shard / gate
+  let target=null,label='';
+  if(gate.open){target=gate;label='MOON GATE';}
+  else{let bd=1e9;for(const s of shards)if(!s.got){const d=Math.hypot(s.x-player.x/TILE,s.y-player.y/TILE);
+    if(d<bd){bd=d;target=s;label='MOON SHARD';}}}
+  if(target){const tx=(target.x+0.5)*TILE,ty=(target.y+0.5)*TILE;
+    const a=Math.atan2(ty-player.y,tx-player.x),dist=Math.round(Math.hypot(tx-player.x,ty-player.y)/TILE);
+    const px=player.x-camX+Math.cos(a)*58,py=player.y-camY+Math.sin(a)*58;
+    ctx.save();ctx.translate(px,py);ctx.rotate(a);
+    ctx.fillStyle=gate.open?'#ffffff':'#cfe8ff';
+    ctx.beginPath();ctx.moveTo(13,0);ctx.lineTo(-7,-7);ctx.lineTo(-3,0);ctx.lineTo(-7,7);ctx.closePath();ctx.fill();
+    ctx.restore();
+    text(label+' '+dist,px,py+22,10,gate.open?'#ffffff':'#cfe8ff','center','700');}
   drawMinimap();
   if(msgT>0){ctx.globalAlpha=clamp(msgT,0,1);
     ctx.font='italic 600 19px Georgia,serif';const w=ctx.measureText(msg).width+44;
     ctx.fillStyle='rgba(3,18,26,0.85)';rr(W/2-w/2,H-64,w,40,20);ctx.fill();
     ctx.strokeStyle='rgba(232,196,118,0.6)';rr(W/2-w/2,H-64,w,40,20);ctx.stroke();
     text(msg,W/2,H-44,19,'#ffeec2','center','600');ctx.globalAlpha=1;}
-  text('WASD / arrows / drag · M mute',18,H-22,12,'rgba(207,232,221,0.75)','left','600');
+  text('WASD / arrows / drag · SHIFT dash · M mute',18,H-22,12,'rgba(207,232,221,0.75)','left','600');
 }
 function panel(w,h){const x=W/2-w/2,y=H/2-h/2;
   ctx.fillStyle='rgba(3,20,28,0.88)';rr(x,y,w,h,22);ctx.fill();
@@ -465,10 +629,11 @@ function drawTitle(t){
   text('— the firefly labyrinth —',W/2,H/2-104,21,'#a8d8c8','center','600');
   const lines=[
     'You are the lantern keeper, lost in a living bamboo forest.',
-    'Your light is small. Rescue fireflies to widen it and sketch the map.',
+    'Rescue fireflies in chains, dash through the dark (SHIFT),',
+    'sip lantern oil to push back dawn, mend flames with dew-fruit.',
     'Gather 3 moon shards to unseal the Moon Gate —',
-    'but shadow spirits hunt your glow, and dawn is coming.'];
-  lines.forEach((l,i)=>text(l,W/2,H/2-58+i*27,17,'#e6f2ea','center','500'));
+    'but Mist Wraiths hunt your glow, and dawn is coming.'];
+  lines.forEach((l,i)=>text(l,W/2,H/2-66+i*25,16.5,'#e6f2ea','center','500'));
   const pulse=0.75+0.25*Math.sin(t*3);
   ctx.fillStyle='rgba(255,196,92,'+(0.16+0.1*pulse)+')';rr(W/2-190,H/2+66,380,56,28);ctx.fill();
   ctx.strokeStyle='#e8c476';ctx.lineWidth=2;rr(W/2-190,H/2+66,380,56,28);ctx.stroke();
@@ -505,7 +670,9 @@ window.addEventListener('keydown',e=>{
   audio();keys[e.code]=true;
   if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();
   if(e.code==='KeyM')muted=!muted;
-  if(e.code==='Enter'||e.code==='Space'){
+  if((e.code==='ShiftLeft'||e.code==='ShiftRight')&&state==='play')dashQueued=true;
+  if(e.code==='Space'&&state==='play')dashQueued=true;
+  if(e.code==='Enter'||(e.code==='Space'&&state!=='play')){
     if(state==='title')startRun();
     else if(state==='clear')nextLevel();
     else if(state==='over')startRun();}
@@ -535,15 +702,25 @@ if(SHOT){
       for(let y=py-2;y<=py+2;y++)for(let x=px-2;x<=px+2;x++)
         if(x>=0&&y>=0&&x<cols&&y<rows)explored[y][x]=true;}
     player.flies=SHOT==='deep'?11:5;player.shards=SHOT==='deep'?2:1;
+    // v2 staging: show combo, oil flare, items and a wraith near the keeper
+    combo=SHOT==='deep'?4:3;comboT=3.4;dashCd=0;oilT=SHOT==='deep'?8:0;
+    const pcx2=clamp(Math.floor(player.x/TILE),0,cols-1),pcy2=clamp(Math.floor(player.y/TILE),0,rows-1);
+    if(oils[0]){oils[0].x=clamp(pcx2+1,0,cols-1);oils[0].y=pcy2;oils[0].got=false;}
+    if(dews[0]){dews[0].x=pcx2;dews[0].y=clamp(pcy2+1,0,rows-1);dews[0].got=false;}
+    for(let y=pcy2-2;y<=pcy2+2;y++)for(let x=pcx2-2;x<=pcx2+2;x++)
+      if(x>=0&&y>=0&&x<cols&&y<rows)explored[y][x]=true;
+    if(spirits[0]){spirits[0].wraith=true;spirits[0].burst=0.3;
+      spirits[0].x=player.x+TILE*2.1;spirits[0].y=player.y-TILE*1.2;}
+    if(spirits[1]){spirits[1].x=player.x-TILE*2.4;spirits[1].y=player.y+TILE*0.8;}
     if(SHOT==='deep'){gate.open=false;timeLeft=timeTotal*0.42;}
     else timeLeft=timeTotal*0.71;
     camX=clamp(player.x-W/2,-40,Math.max(-40,cols*TILE-W+40));
     camY=clamp(player.y-H/2,-40,Math.max(-40,rows*TILE-H+40));
     if(SHOT==='end'){state='clear';score+=840;gate.open=true;player.shards=3;
       player.x=(gate.x+0.5)*TILE;player.y=(gate.y+0.5)*TILE;
-      camX=clamp(player.x-W/2,-40,Math.max(-40,cols*TILE-W+40));
-      camY=clamp(player.y-H/2,-40,Math.max(-40,rows*TILE-H+40));}
-    msg=SHOT==='deep'?'A spirit hunts your glow — keep moving!':'Firefly rescued — your lantern burns brighter.';
+      camX=player.x-W*0.80;camY=clamp(player.y-H/2,-40,Math.max(-40,rows*TILE-H+40));}
+    msg=SHOT==='end'?'Through the Moon Gate! Time bonus +840':
+      SHOT==='deep'?'Mist Wraith! SHIFT to dash through its burst!':'Firefly chain ×3 — lantern oil ahead, +15s!';
     msgT=99;
   }
 }
