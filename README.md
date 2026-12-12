@@ -21,7 +21,8 @@ node serve.ts   # then open http://localhost:8080
 ```
 
 - **Move:** WASD / arrow keys / drag with the mouse
-- **Start / continue:** Enter, Space, or tap
+- **Firefly dash:** Shift or Space (brief burst + slip past spirits, 1.6s cooldown)
+- **Start / continue:** Enter or tap
 - **Mute:** M
 
 ## What's inside
@@ -29,10 +30,16 @@ node serve.ts   # then open http://localhost:8080
 - Procedural braided mazes that grow every night, with a farthest-cell Moon Gate
 - True fog of war: a flickering lantern radius, orbiting rescued fireflies that
   punch extra holes of light, and a minimap that fills in as you explore
-- Shadow spirits that pathfind through the maze and chase your glow
+- Shadow spirits that pathfind through the maze and chase your glow — plus
+  horned **Mist Wraiths** (Night 2+) with a telegraphed burst-dash
+- **Firefly chains:** rescue fireflies in quick succession for up to ×5 score
+- **Lantern oil** flasks (+15s to dawn, flared light) and **dew-fruit** (mends a flame)
+- Objective compass arrow, dash/combo/oil HUD meters, minimap item legend
+- Named nights (Mist Hollow, Raindeep…) with drifting mist and rain from Night 3
 - Thorn traps, a dawn timer, hearts, score, and a persistent best score
-- Hand-drawn canvas art (bamboo stalks, moon, spirits, lantern keeper) and a
-  soft pentatonic WebAudio soundscape — no external assets at all
+- Hand-drawn canvas art: swaying node-ringed bamboo, fluttering fireflies with
+  light trails, moonlit rain ponds with ripples, glowing mushrooms, orbiting
+  gate runes — plus a soft pentatonic WebAudio soundscape, no external assets
 
 ## Handing in
 
